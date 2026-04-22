@@ -1,3 +1,9 @@
+# Disclaimer
+
+Roughly one year ago, the functionality of this tab slider extension started becoming less reliable. This was a very low-stakes problem, and I know nothing about browser extensions, so I used a LLM coding agent to fix whatever issue I was having.
+
+I'm making this modified extension public by request of a Vestibule member.
+
 # Tab Slider
 
 <img src="src/img/logo-128.png" width=16 vertical-align=bottom/> An extension which keeps browser
