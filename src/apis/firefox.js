@@ -81,6 +81,31 @@ export async function moveTab(id, index, callback) {
   );
 }
 
+export function canMoveGroups() {
+  return !!(
+    typeof browser.tabGroups !== "undefined" &&
+    typeof browser.tabGroups.move === "function"
+  );
+}
+
+export async function moveGroup(groupId, index, callback) {
+  return runTabMutation(
+    () =>
+      browser.tabGroups.move(groupId, {
+        index: index,
+      }),
+    callback
+  );
+}
+
+export async function getGroupTabs(groupId, callback) {
+  const tabs = await queryTabs({
+    groupId: groupId,
+  });
+
+  return invokeCallback(callback, tabs);
+}
+
 export function onTabActivated(callback) {
   addSafeListener(
     browser.tabs.onActivated,

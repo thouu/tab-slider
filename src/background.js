@@ -92,6 +92,51 @@ async function removeOverflownTabs() {
   }
 }
 
+function isGroupedTab(tab) {
+  // Ungrouped tabs report -1 (TAB_GROUP_ID_NONE); older browsers omit groupId.
+  return Number.isInteger(tab.groupId) && tab.groupId >= 0;
+}
+
+function firstTabOf(result) {
+  return Array.isArray(result) ? result[0] : result;
+}
+
+// Moves the whole group to the leftmost unpinned position, then puts `tab`
+// first inside it. The group itself is never taken apart: moving its tabs
+// with tabs.move (as earlier versions did) pulls them out of the group and
+// back in, which extensions that own the group (e.g. Claude in Chrome) see
+// as their tabs leaving it, and which can delete the group outright.
+async function moveGroupedTab(tab, firstUnpinnedIndex) {
+  const groupId = tab.groupId;
+
+  if (api.canMoveGroups()) {
+    await api.moveGroup(groupId, firstUnpinnedIndex);
+  }
+
+  await moveTabToGroupStart(tab.id, groupId);
+}
+
+async function moveTabToGroupStart(tabId, groupId) {
+  const groupTabs = normalizeTabs(await api.getGroupTabs(groupId)).sort(byIndexAsc);
+  if (!groupTabs.some((candidate) => candidate.id === tabId)) return;
+
+  const [firstTab] = groupTabs;
+  if (firstTab.id === tabId) return;
+
+  // The tab lands just before the group's current first tab, so it stays
+  // inside the group.
+  const movedTab = firstTabOf(await api.moveTab(tabId, getTabIndex(firstTab)));
+
+  // Safety net in case a browser drops it out of the group anyway.
+  if (
+    movedTab &&
+    Number.isInteger(movedTab.groupId) &&
+    movedTab.groupId !== groupId
+  ) {
+    await api.groupTabs([tabId], groupId);
+  }
+}
+
 async function moveTab(tab) {
   try {
     if (!isTabLike(tab)) return;
@@ -102,24 +147,10 @@ async function moveTab(tab) {
     if (tab.pinned && !(await getMovePinnedTabs())) return;
 
     const pinnedTabs = tabs.filter((candidate) => candidate.pinned);
-    if (tab.groupId > 0 && !tab.pinned) {
+    if (isGroupedTab(tab) && !tab.pinned) {
       // Since Chrome 88; Pinned tabs cannot be in the group.
       // However, the condition above additionally restricts it.
-      const groupId = tab.groupId;
-      const tabIds = [tab]
-        .concat(
-          tabs.filter(
-            (candidate) => candidate.groupId === groupId && candidate.id !== tab.id
-          )
-        )
-        .sort(byIndexAsc)
-        .map((candidate) => candidate.id)
-        .filter(isValidTabId);
-
-      if (!tabIds.length) return;
-
-      await api.moveTab(tabIds, pinnedTabs.length);
-      await api.groupTabs(tabIds, groupId);
+      await moveGroupedTab(tab, pinnedTabs.length);
       await removeOverflownTabs();
       return;
     }

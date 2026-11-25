@@ -111,6 +111,34 @@ export async function moveTab(id, index, callback) {
   );
 }
 
+export function canMoveGroups() {
+  return !!(chrome.tabGroups && typeof chrome.tabGroups.move === "function");
+}
+
+export async function moveGroup(groupId, index, callback) {
+  return runTabMutation(
+    () =>
+      callChromeApi((done) =>
+        chrome.tabGroups.move(
+          groupId,
+          {
+            index: index,
+          },
+          done
+        )
+      ),
+    callback
+  );
+}
+
+export async function getGroupTabs(groupId, callback) {
+  const tabs = await queryTabs({
+    groupId: groupId,
+  });
+
+  return invokeCallback(callback, tabs);
+}
+
 export function onTabActivated(callback) {
   addSafeListener(
     chrome.tabs.onActivated,
