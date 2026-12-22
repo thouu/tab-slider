@@ -70,9 +70,9 @@ async function invokeCallback(callback, value) {
 }
 
 function addSafeListener(event, eventName, transform, callback) {
-  event.addListener((payload) => {
+  event.addListener((...payload) => {
     Promise.resolve()
-      .then(() => callback(transform(payload)))
+      .then(() => callback(transform(...payload)))
       .catch((error) => logApiError(eventName, error));
   });
 }
@@ -152,6 +152,24 @@ export function onTabCreated(callback) {
   addSafeListener(chrome.tabs.onCreated, "tabs.onCreated", (tab) => tab, callback);
 }
 
+export function onTabUpdated(callback) {
+  addSafeListener(
+    chrome.tabs.onUpdated,
+    "tabs.onUpdated",
+    (tabId, changes, tab) => ({ changes, tab }),
+    callback
+  );
+}
+
+export function onPageMessage(callback) {
+  addSafeListener(
+    chrome.runtime.onMessage,
+    "runtime.onMessage",
+    (message, { tab }) => ({ message, tab }),
+    callback
+  );
+}
+
 export async function groupTabs(tabIds, groupId, callback) {
   return runTabMutation(
     () =>
@@ -173,6 +191,11 @@ export async function removeTab(ids, callback) {
     () => callChromeApi((done) => chrome.tabs.remove(ids, done)),
     callback
   );
+}
+
+export async function getTab(id, callback) {
+  const tab = await callChromeApi((done) => chrome.tabs.get(id, done));
+  return invokeCallback(callback, tab);
 }
 
 export async function getAllTabs(callback) {

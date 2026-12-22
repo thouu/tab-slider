@@ -25,6 +25,7 @@ const manifestProcessors = {
     };
     delete manifest["options_page"];
     delete manifest["offline_enabled"];
+    delete manifest["content_scripts"];
 
     return manifest;
   },
@@ -53,7 +54,8 @@ gulp.task("move-images", () =>
 
 gulp.task("move-background-script", () =>
   gulp
-    .src(`src/*.js`)
+    // Claude in Chrome does not exist for Firefox.
+    .src(browser === "firefox" ? [`src/*.js`, `!src/claude.js`] : [`src/*.js`])
     .pipe(
       rollup(
         {

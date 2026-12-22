@@ -5,8 +5,17 @@
 import { getDelay, getMaxTabs, getMovePinnedTabs } from "./utils/index.js";
 
 const NEW_TAB_SETTLE_DELAY_MS = 50;
+const CLAUDE_OPENED_TAB_WINDOW_MS = 5000;
+const BLANK_NEW_TAB_PATTERN = /^[a-z-]+:\/\/new-?tab(-page)?\/?$/i;
 
 let timeout;
+
+// The tab waiting to slide in each group Claude in Chrome works in, by group id.
+const claudeSlides = new Map();
+// The group each tab was in when Claude last used it, and when, by tab id.
+const claudeUses = new Map();
+// Tabs that Claude opened in the foreground and that were not activated yet.
+const claudeForegroundTabs = new Set();
 
 function getTabIndex(tab) {
   return tab && Number.isInteger(tab.index) ? tab.index : Number.MAX_SAFE_INTEGER;
@@ -36,14 +45,124 @@ function logBackgroundError(action, error) {
   console.error(`Tab Slider: failed to ${action}`, error);
 }
 
-api.onTabActivated(() => {
+api.onTabActivated((tabId) => {
   clearTimeout(timeout);
+  // Claude brought this tab up, not the user, so its group stays where it is.
+  if (claudeForegroundTabs.delete(tabId)) return;
   void scheduleTabSlide();
 });
 
 api.onTabCreated((tab) => {
+  if (isForegroundTabFromClaude(tab)) {
+    claudeForegroundTabs.add(tab.id);
+    void slideClaudeTab(tab.id, tab.groupId, NEW_TAB_SETTLE_DELAY_MS);
+    return;
+  }
+
+  void handleBackgroundTabInGroup(tab);
   void handleCreatedTab(tab);
 });
+
+// A new tab is either created in a group or added to it right after.
+api.onTabUpdated(({ changes, tab }) => {
+  if (Number.isInteger(changes.groupId)) void handleBackgroundTabInGroup(tab);
+});
+
+// Sent by claude.js.
+api.onPageMessage(({ message, tab }) => {
+  if (!message || message.type !== "claude-used-tab" || !isTabLike(tab)) return;
+  // The user switched to the tab, which the activation above already handles.
+  if (message.justShown && tab.active) return;
+
+  if (!isGroupedTab(tab)) return;
+
+  rememberClaudeUse(tab.id, tab.groupId);
+  void scheduleClaudeTabSlide(tab.id, tab.groupId);
+});
+
+function isBlankNewTab(tab) {
+  return BLANK_NEW_TAB_PATTERN.test(tab.pendingUrl || tab.url || "");
+}
+
+function forgetOldClaudeUses() {
+  const now = Date.now();
+  for (const [tabId, { usedAt }] of claudeUses) {
+    if (now - usedAt > CLAUDE_OPENED_TAB_WINDOW_MS) claudeUses.delete(tabId);
+  }
+}
+
+function rememberClaudeUse(tabId, groupId) {
+  forgetOldClaudeUses();
+  claudeUses.set(tabId, { groupId, usedAt: Date.now() });
+}
+
+function isClaudeWorkingInGroup(groupId) {
+  forgetOldClaudeUses();
+  return Array.from(claudeUses.values()).some((use) => use.groupId === groupId);
+}
+
+// Whether a new tab came to the front because Claude clicked a link.
+function isForegroundTabFromClaude(tab) {
+  return (
+    isTabLike(tab) &&
+    tab.active &&
+    isGroupedTab(tab) &&
+    !isBlankNewTab(tab) &&
+    isClaudeWorkingInGroup(tab.groupId)
+  );
+}
+
+// Whether a new background tab came from a link that Claude clicked. The browser
+// reports the tab the user is looking at as its opener, whichever tab the link was
+// in, so an opener outside the group means that the user did not click it.
+async function isBackgroundTabFromClaude(tab) {
+  if (!isValidTabId(tab.openerTabId) || !isClaudeWorkingInGroup(tab.groupId)) {
+    return false;
+  }
+  if (claudeUses.has(tab.openerTabId)) return true;
+
+  const opener = await api.getTab(tab.openerTabId);
+  return isTabLike(opener) && opener.groupId !== tab.groupId;
+}
+
+async function handleBackgroundTabInGroup(tab) {
+  try {
+    if (!isTabLike(tab) || !isGroupedTab(tab) || tab.active) return;
+
+    // Claude opens a blank tab in the background, then adds it to its group.
+    if (isBlankNewTab(tab) || (await isBackgroundTabFromClaude(tab))) {
+      await slideClaudeTab(tab.id, tab.groupId, 0);
+    }
+  } catch (error) {
+    logBackgroundError("handle a tab opened by Claude", error);
+  }
+}
+
+async function scheduleClaudeTabSlide(tabId, groupId) {
+  const pending = claudeSlides.get(groupId);
+  if (pending && pending.tabId === tabId) return;
+
+  await slideClaudeTab(tabId, groupId);
+}
+
+// Puts a tab Claude uses first in its group, and leaves the group where it is.
+// Waits for the user's slide delay unless told otherwise.
+async function slideClaudeTab(tabId, groupId, delayMs) {
+  const slide = { tabId };
+  claudeSlides.set(groupId, slide);
+
+  try {
+    await delay(delayMs === undefined ? (await getDelay()) * 1000 : delayMs);
+    // Claude moved on to another tab of the group in the meantime.
+    if (claudeSlides.get(groupId) !== slide) return;
+
+    await moveTabToGroupStart(tabId, groupId);
+  } catch (error) {
+    logBackgroundError("slide a tab used by Claude", error);
+  } finally {
+    if (claudeSlides.get(groupId) === slide) claudeSlides.delete(groupId);
+  }
+}
 
 async function scheduleTabSlide() {
   try {
